@@ -106,18 +106,22 @@ def on_message(client, userdata, msg):
         props.append(f'transformationPattern="{json_transform}"')
 
     # Component Translation Mapping Logic
-    if component == "binary_sensor":
-        # Check if this binary sensor is tracking human presence/occupancy/motion
+    elif component == "binary_sensor":
+        is_contact = object_id.lower() == "contact" or payload.get("device_class") in ["door", "window", "opening"]
         is_presence = any(x in object_id.lower() for x in ["occupancy", "presence", "motion"]) or \
                       payload.get("device_class") in ["occupancy", "presence", "motion"]
-        
-        if is_presence:
+
+        if is_contact:
             oh_type = "contact"
-            # --- FIXED: Contact mapping for raw JSON booleans must utilize 'on' and 'off' string filters ---
+            # Zigbee2MQTT: contact=false -> OPEN, contact=true -> CLOSED
+            props.append('open="false"')
+            props.append('close="true"')
+        elif is_presence:
+            oh_type = "contact"
             on_val = str(payload.get("payload_on", "true")).lower().replace('"', '\\"')
             off_val = str(payload.get("payload_off", "false")).lower().replace('"', '\\"')
-            props.append(f'on="{on_val}"')
-            props.append(f'off="{off_val}"')
+            props.append(f'open="{on_val}"')
+            props.append(f'close="{off_val}"')
         else:
             oh_type = "switch"
             on_val = str(payload.get("payload_on", "true")).lower().replace('"', '\\"')
@@ -307,6 +311,26 @@ def on_message(client, userdata, msg):
                 f'            on="true", off="false"\n'
                 f'        ]'
             )
+    elif component == "climate":
+        setpoint_topic = payload.get("temperature_command_topic") or f"{state_topic}/set"
+        setpoint_state_topic = payload.get("temperature_state_topic") or state_topic
+        setpoint_trans = parse_jsonpath(payload.get("temperature_value_template")) or "JSONPATH:$.occupied_heating_setpoint"
+        min_temp = payload.get("min_temp", 4)
+        max_temp = payload.get("max_temp", 35)
+
+        sp_props = [
+            f'stateTopic="{setpoint_state_topic}"',
+            f'commandTopic="{setpoint_topic}"',
+            f'transformationPattern="{setpoint_trans}"',
+            'formatBeforePublish="{\\"occupied_heating_setpoint\\": %s}"',
+            f'min="{min_temp}"',
+            f'max="{max_temp}"',
+            'unit="°C"'
+        ]
+        sp_entry = f'        Type number : {object_id}_occupied_heating_setpoint "Occupied Heating Setpoint" [ {", ".join(sp_props)} ]'
+        discovered_devices[node_id]["channels"][f"{object_id}_occupied_heating_setpoint"] = sp_entry
+        write_openhab_config()
+        return
 
     # --- FIXED: Removed the redundant thing_label reset logic block that overrode group titles ---
     # Guard string cleaning transformations against NoneType exceptions
