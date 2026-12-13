@@ -106,7 +106,7 @@ def on_message(client, userdata, msg):
         props.append(f'transformationPattern="{json_transform}"')
 
     # Component Translation Mapping Logic
-    elif component == "binary_sensor":
+    if component == "binary_sensor":
         is_contact = object_id.lower() == "contact" or payload.get("device_class") in ["door", "window", "opening"]
         is_presence = any(x in object_id.lower() for x in ["occupancy", "presence", "motion"]) or \
                       payload.get("device_class") in ["occupancy", "presence", "motion"]
@@ -114,14 +114,14 @@ def on_message(client, userdata, msg):
         if is_contact:
             oh_type = "contact"
             # Zigbee2MQTT: contact=false -> OPEN, contact=true -> CLOSED
-            props.append('open="false"')
-            props.append('close="true"')
+            props.append('on="false"')
+            props.append('off="true"')
         elif is_presence:
             oh_type = "contact"
             on_val = str(payload.get("payload_on", "true")).lower().replace('"', '\\"')
             off_val = str(payload.get("payload_off", "false")).lower().replace('"', '\\"')
-            props.append(f'open="{on_val}"')
-            props.append(f'close="{off_val}"')
+            props.append(f'on="{on_val}"')
+            props.append(f'off="{off_val}"')
         else:
             oh_type = "switch"
             on_val = str(payload.get("payload_on", "true")).lower().replace('"', '\\"')
@@ -312,8 +312,24 @@ def on_message(client, userdata, msg):
                 f'        ]'
             )
     elif component == "climate":
-        setpoint_topic = payload.get("temperature_command_topic") or f"{state_topic}/set"
-        setpoint_state_topic = payload.get("temperature_state_topic") or state_topic
+        raw_device_name = device_info.get("name") or payload.get("device_name") or node_id
+        base_set_topic = f"zigbee2mqtt/{raw_device_name}/set"
+
+        raw_cmd_topic = payload.get("temperature_command_topic") or ""
+        if "/set/" in raw_cmd_topic:
+            setpoint_topic = raw_cmd_topic.split("/set/", 1)[0] + "/set"
+        elif raw_cmd_topic.endswith("/set"):
+            setpoint_topic = raw_cmd_topic
+        elif state_topic:
+            setpoint_topic = f"{state_topic.rstrip('/')}/set"
+        else:
+            setpoint_topic = base_set_topic
+
+        setpoint_state_topic = (
+            payload.get("temperature_state_topic")
+            or state_topic
+            or f"zigbee2mqtt/{raw_device_name}"
+        )
         setpoint_trans = parse_jsonpath(payload.get("temperature_value_template")) or "JSONPATH:$.occupied_heating_setpoint"
         min_temp = payload.get("min_temp", 4)
         max_temp = payload.get("max_temp", 35)
@@ -324,8 +340,7 @@ def on_message(client, userdata, msg):
             f'transformationPattern="{setpoint_trans}"',
             'formatBeforePublish="{\\"occupied_heating_setpoint\\": %s}"',
             f'min="{min_temp}"',
-            f'max="{max_temp}"',
-            'unit="°C"'
+            f'max="{max_temp}"'
         ]
         sp_entry = f'        Type number : {object_id}_occupied_heating_setpoint "Occupied Heating Setpoint" [ {", ".join(sp_props)} ]'
         discovered_devices[node_id]["channels"][f"{object_id}_occupied_heating_setpoint"] = sp_entry
