@@ -1,4 +1,18 @@
 #!/usr/bin/env python3
+"""
+Home Assistant MQTT Discovery to openHAB Bridge
+
+Subscribes to Home Assistant MQTT discovery topics and Zigbee2MQTT bridge topics
+to automatically generate and maintain openHAB configuration artifacts:
+  - Thing definitions (.things file) with JSONPATH/REGEX/SCALE transformations
+  - Categorized item files (.items) for lights, sensors, switches/plugs, and
+    thermostats (including saved heating setpoint items)
+  - Brightness scale transformation table (.scale) mapping 0..255 to 0..100
+  - Device location resolution from locations.items, Zigbee2MQTT bridge/info,
+    and optional additional device metadata JSON, backed by a persistent cache
+
+License: MIT
+"""
 import json
 import re
 import os
