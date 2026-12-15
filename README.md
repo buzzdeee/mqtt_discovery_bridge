@@ -1,8 +1,8 @@
 # OpenBSD Home Assistant MQTT Discovery Bridge for openHAB
 
-A lightweight, performant Python daemon designed to bridge Home Assistant (HA) MQTT Discovery topics directly into native openHAB `.things` configuration files.
+A lightweight, performant Python daemon designed to bridge Home Assistant (HA) MQTT Discovery and Zigbee2MQTT bridge topics directly into native openHAB `.things` and `.items` configuration files, along with supporting transformation assets.
 
-While this script can run on any platform supporting Python 3 and MQTT, it has been tailored and optimized specifically for OpenBSD environments, prioritizing:
+While this script can run on any platform supporting Python 3 and MQTT, it is tailored and optimized for OpenBSD environments, prioritizing:
 
 - File-system safety
 - Atomic operations
@@ -13,11 +13,14 @@ While this script can run on any platform supporting Python 3 and MQTT, it has b
 
 ## What It Does
 
-Many modern smart-home applications (such as Zigbee2MQTT) publish autodiscovery data using the Home Assistant MQTT Discovery format.
+Many smart-home applications (such as Zigbee2MQTT) publish autodiscovery data using the Home Assistant MQTT Discovery format, while openHAB relies on native `.things` and `.items` definitions and semantic model metadata.
 
-openHAB does not natively parse this format without significant manual configuration.
+This daemon listens to MQTT discovery and Zigbee2MQTT bridge topics, decodes device and channel payloads, resolves locations and device metadata, and maintains:
 
-This daemon listens to MQTT discovery topics, automatically decodes Home Assistant discovery payloads, and generates clean, fully mapped native openHAB text configuration files (`.things`) in real time.
+- Native openHAB `.things` definitions (`THINGS_FILE`)
+- Categorized `.items` files in `ITEMS_DIR` for lights (`lights.items`), sensors (`sensors.items`), switches/plugs (`switches.items`), and thermostats (`thermostats.items`)
+- A brightness scale mapping file (`BRIGHTNESS_SCALE_FILE`)
+- A persistent discovery state cache (`CACHE_FILE`)
 
 ---
 
@@ -25,33 +28,37 @@ This daemon listens to MQTT discovery topics, automatically decodes Home Assista
 
 ### Atomic File Writing
 
-Configuration files are written to a temporary file and then atomically moved into place using `os.replace()`.
+Configuration and transformation files are written to temporary `.tmp` files and atomically moved into place using `os.replace()`, ensuring openHAB does not read partially written files.
 
-This guarantees that openHAB never reads a partially written configuration file.
+### Categorized `.items` Generation & Semantic Tagging
+
+Automatically generates `.items` files with semantic tags, icons, group hierarchies, and MQTT channel links:
+
+- **Lights (`lights.items`)**: Maps switches, dimmers, color temperature, color controls, dynamic effect lists, and related metrics under a `<lightbulb>` (`[Lightbulb]`) group.
+- **Sensors (`sensors.items`)**: Maps contact/opening sensors, presence/occupancy/motion sensors (with `OPEN=Occupied,CLOSED=Empty` state options), temperature, humidity, battery, voltage, tamper, and link quality under a `[Sensor]` group with dynamic group icons.
+- **Switches & Smart Plugs (`switches.items`)**: Maps relays, protection switches, power/energy/voltage/current thresholds and measurements, inching timers, and link quality under a `<poweroutlet>` (`[PowerOutlet]`) group.
+- **Thermostats (`thermostats.items`)**: Maps heating setpoints, temperatures, humidity, battery, link quality, and controls under a `<heating>` (`[HVAC]`) group, and includes a `<DeviceName>_Saved_Setpoint` (`Number:Temperature` with `unit="°C"` and `[Setpoint, Temperature]`) item per thermostat.
+
+### Brightness Scale Transformation
+
+Automatically generates `brightness.scale` (defaulting to `/etc/openhab/transform/brightness.scale`) to map Zigbee2MQTT `0..255` brightness values to openHAB `0..100` percentage values, chained with JSONPath in dimmer channels.
 
 ### Smart Transformation Chaining
 
-Automatically chains RegEx and JSONPath transformations:
+Automatically builds JSONPath transformations (`JSONPATH:$.field`) and chains RegEx guards with JSONPath (`REGEX(...)∩JSONPATH(...)`) for composite device attributes such as overload protection thresholds and toggles.
 
-```text
-REGEX(...)∩JSONPATH(...)
-```
+### Location Resolution & Additional Device Metadata
 
-### Deep Hardware Device Profile Mapping
+Resolves device locations from:
 
-Supports smart plugs, relay controls, smart bulbs, safety features, power monitoring, color control, dynamic effects, and advanced Zigbee2MQTT device profiles.
+1. `zigbee2mqtt/bridge/info` device descriptions (JSON `{"location": "..."}` mapped by friendly name or IEEE address)
+2. Additional per-device metadata from `ADDITIONAL_INFO_FILE` (`/etc/openhab/additional_mqtt_device.info.json`)
+3. Validation against valid location `Group` items defined in `LOCATIONS_FILE` (`/etc/openhab/items/locations.items`)
 
-### Robust String Sanitization
+### Robust String Sanitization & State Caching
 
-Automatically converts restrictive or unsafe hardware names into valid openHAB UIDs using only:
-
-```text
-[a-zA-Z0-9_]
-```
-
-### State Caching
-
-Maintains a lightweight JSON cache file under `/var/db/` to preserve device discovery state across reboots.
+- Sanitizes device, channel, and item identifiers into valid openHAB names (`[a-zA-Z0-9_]`) and safely escapes strings.
+- Persists discovered device definitions to `CACHE_FILE` (`/var/db/mqtt_discovery_cache.json`) across restarts and handles empty discovery payloads as deletions.
 
 ---
 
@@ -65,15 +72,16 @@ pip install paho-mqtt
 
 ### openHAB Transformations
 
-Install:
+Install the required transformations in openHAB:
 
 - JSONPath Transformation
 - RegEx Transformation
+- SCALE Transformation
 
 or configure:
 
 ```properties
-transformation=jsonpath,regex
+transformation=jsonpath,regex,scale
 ```
 
 ---
@@ -84,14 +92,20 @@ transformation=jsonpath,regex
 chmod +x /usr/local/bin/mqtt_discovery_bridge.py
 ```
 
-Configuration:
+Configuration variables at the top of the script:
 
 ```python
 BROKER_HOST = "127.0.0.1"
 BROKER_PORT = 1883
-OH_BROKER_ID = "mosquitto"
+OH_BROKER_ID = "mosquitto"  # MUST match your openHAB MQTT Broker Thing ID
 THINGS_FILE = "/etc/openhab/things/mqtt_autodiscovered.things"
 CACHE_FILE = "/var/db/mqtt_discovery_cache.json"
+
+LOCATIONS_FILE = "/etc/openhab/items/locations.items"
+ADDITIONAL_INFO_FILE = "/etc/openhab/additional_mqtt_device.info.json"
+BRIGHTNESS_SCALE_FILE = "/etc/openhab/transform/brightness.scale"
+
+ITEMS_DIR = "/etc/openhab/items"
 ```
 
 ---
@@ -118,7 +132,7 @@ rc_reload=NO
 rc_cmd $1
 ```
 
-Enable:
+Enable and start:
 
 ```bash
 rcctl enable mqtt_bridge
@@ -129,4 +143,4 @@ rcctl start mqtt_bridge
 
 ## License
 
-MIT License.
+This project is licensed under the **MIT License**. See the [LICENSE](LICENSE) file in the repository root for the full license text.
