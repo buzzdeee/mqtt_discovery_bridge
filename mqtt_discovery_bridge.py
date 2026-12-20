@@ -27,15 +27,15 @@ THINGS_FILE = "/etc/openhab/things/mqtt_autodiscovered.things"
 CACHE_FILE = "/var/db/mqtt_discovery_cache.json"
 
 LOCATIONS_FILE = "/etc/openhab/items/locations.items"
-ADDITIONAL_INFO_FILE ="/etc/openhab/additional_mqtt_device.info.json"
+ADDITIONAL_INFO_FILE = "/etc/openhab/additional_mqtt_device.info.json"
 BRIGHTNESS_SCALE_FILE = "/etc/openhab/transform/brightness.scale"
 
 ITEMS_DIR = "/etc/openhab/items"
-#ITEMS_DIR = "/tmp/items"
+# ITEMS_DIR = "/tmp/items"
 
 discovered_devices = defaultdict(lambda: {"name": "Unknown Device", "channels": {}})
 device_locations = {}  # maps friendly_name (and ieee_address) -> location string
-additional_device_info = {} # maps name/id -> dict of extra per-device metadata
+additional_device_info = {}  # maps name/id -> dict of extra per-device metadata
 
 # Load persistent cache if it exists on boot
 if os.path.exists(CACHE_FILE):
@@ -44,6 +44,7 @@ if os.path.exists(CACHE_FILE):
             discovered_devices = json.load(f)
     except Exception:
         pass
+
 
 def write_brightness_scale(filepath=BRIGHTNESS_SCALE_FILE):
     """Generates /etc/openhab/transform/brightness.scale mapping 0..255 to 0..100."""
@@ -70,6 +71,7 @@ def write_brightness_scale(filepath=BRIGHTNESS_SCALE_FILE):
         f.write("\n".join(scale_lines) + "\n")
     os.replace(tmp_file, filepath)
 
+
 def _parse_channel_meta(chan_id, channel_line):
     m_type = re.search(
         r'^\s*Type\s+([A-Za-z0-9_]+)\s*:\s*([A-Za-z0-9_]+)\s+"([^"]*)"',
@@ -80,12 +82,14 @@ def _parse_channel_meta(chan_id, channel_line):
         return m_type.group(1).lower(), clean_id(m_type.group(2)), m_type.group(3)
     return "string", clean_id(chan_id), chan_id.replace("_", " ").title()
 
+
 def _is_climate_device(dev):
     channels = dev.get("channels", {})
     return any(
-        "heating_setpoint" in k or "thermostat" in k or "climate" in k or "preset_mode" in k
+        any(tok in k for tok in ("heating_setpoint", "thermostat", "climate", "preset_mode", "temporary_mode", "temperature_sensor"))
         for k in channels
     )
+
 
 def _is_switch_or_plug_device(dev):
     channels = dev.get("channels", {})
@@ -100,6 +104,7 @@ def _is_switch_or_plug_device(dev):
     )
     return any(k in plug_markers or k == "switch" for k in channels)
 
+
 def _is_light_device(dev):
     channels = dev.get("channels", {})
     return bool(
@@ -109,6 +114,7 @@ def _is_light_device(dev):
             for k in channels
         )
     )
+
 
 def _is_sensor_device(thing_id, dev):
     if _is_light_device(dev) or _is_climate_device(dev) or _is_switch_or_plug_device(dev):
@@ -121,6 +127,7 @@ def _is_sensor_device(thing_id, dev):
         for k in channels
     )
     return has_sensor_channel or "sensor" in label
+
 
 def _sensor_group_icon(thing_id, dev):
     channels = dev.get("channels", {})
@@ -141,6 +148,7 @@ def _sensor_group_icon(thing_id, dev):
     if has_temperature:
         return "<temperature>"
     return "<contact>"
+
 
 def _light_channel_item_spec(oh_type, chan_id):
     cid = chan_id.lower()
@@ -165,6 +173,7 @@ def _light_channel_item_spec(oh_type, chan_id):
         return "Contact", "<door>", "[Opening]"
     return "String", "<text>", "[Control]"
 
+
 def _switch_channel_item_spec(oh_type, chan_id):
     cid = chan_id.lower()
     if cid == "switch":
@@ -176,16 +185,17 @@ def _switch_channel_item_spec(oh_type, chan_id):
     if oh_type == "switch" or cid.startswith("enable_") or "protect" in cid:
         return "Switch", "<switch>", "[Control]"
     if cid.startswith(("max_", "min_")) and any(k in cid for k in ("power", "watt", "voltage", "volt", "current", "amp")):
-        return "Number", "<energy>", "[Control]"
+        return "Number", "<energy>", "[Measurement]"
     if any(k in cid for k in ("energy", "power", "watt", "voltage", "volt", "current", "amp")):
         return "Number", "<energy>", "[Measurement]"
     if "inching_time" in cid:
-        return "Number", "<time>", "[Control]"
+        return "Number", "<time>", "[Measurement]"
     if oh_type == "number":
         return "Number", "<chart>", "[Measurement]"
     if oh_type == "switch":
         return "Switch", "<switch>", "[Control]"
     return "String", "<text>", "[Control]"
+
 
 def _is_climate_channel(chan_id, channel_line):
     cid = chan_id.lower()
@@ -195,23 +205,36 @@ def _is_climate_channel(chan_id, channel_line):
         return True
     return False
 
+
 def _climate_channel_item_spec(oh_type, chan_id):
     cid = chan_id.lower()
+    if cid == "temperature_sensor" or cid.endswith("_temperature_sensor"):
+        opts = 'stateDescription="" [options="internal=Internal,external=External,external_2=External 2,external_3=External 3"]'
+        return "String", "<settings>", "[Control]", opts
+    if "temporary_mode" in cid or "preset_mode" in cid:
+        opts = 'stateDescription="" [options="boost=Boost,timer=Timer"]'
+        return "String", "<settings>", "[Control]", opts
+    if oh_type == "string" or cid in ("temperature_sensor", "sensor") or cid.endswith("_sensor"):
+        return "String", "<settings>", "[Control]", ""
     if "setpoint" in cid or "temperature" in cid or re.search(r'(^|_)temp($|_)', cid):
-        return "Number", "<temperature>", "[Measurement, Temperature]" if "local_temperature" in cid else "[Control, Temperature]"
+        item_type = "Number:Temperature"
+        tags = "[Measurement, Temperature]" if "local_temperature" in cid else "[Control, Temperature]"
+        extra_meta = 'unit="°C", stateDescription="" [pattern="%.1f °C"]'
+        return item_type, "<temperature>", tags, extra_meta
     if "humidity" in cid:
-        return "Number", "<humidity>", "[Measurement, Humidity]"
+        return "Number", "<humidity>", "[Measurement, Humidity]", ""
     if "battery_low" in cid:
-        return "Switch", "<battery>", "[Status]"
+        return "Switch", "<battery>", "[Status]", ""
     if "battery" in cid:
-        return "Number", "<battery>", "[Measurement]"
+        return "Number", "<battery>", "[Measurement]", ""
     if "linkquality" in cid:
-        return "Number", "<qualityofservice>", "[Measurement]"
+        return "Number", "<qualityofservice>", "[Measurement]", ""
     if oh_type == "number":
-        return "Number", "<chart>", "[Measurement]"
+        return "Number", "<chart>", "[Measurement]", ""
     if oh_type == "switch":
-        return "Switch", "<switch>", "[Control]"
-    return "String", "<text>", "[Control]"
+        return "Switch", "<switch>", "[Control]", ""
+    return "String", "<text>", "[Control]", ""
+
 
 def write_thermostats_items():
     """Generates thermostats.items for discovered climate/thermostat devices."""
@@ -241,18 +264,21 @@ def write_thermostats_items():
             f'Group {base_name} "{label}" <heating>{parent_clause} [HVAC]'
         )
         lines.append(
-            f'Number:Temperature {base_name}_Saved_Setpoint "Saved Heating Setpoint" <temperature> ({base_name}) [Setpoint, Temperature] {{ unit="°C" }}'
+            f'Number:Temperature {base_name}_Saved_Setpoint "Saved Heating Setpoint" <temperature> ({base_name}) [Setpoint, Temperature] {{ unit="°C", stateDescription="" [pattern="%.1f °C"] }}'
         )
 
         for chan_id, chan_line in channels.items():
             oh_type, parsed_cid, chan_label = _parse_channel_meta(chan_id, chan_line)
-            item_type, icon, semantic_tags = _climate_channel_item_spec(oh_type, parsed_cid)
+            item_type, icon, semantic_tags, extra_meta = _climate_channel_item_spec(oh_type, parsed_cid)
             item_name = f"{base_name}_{clean_id(chan_label.replace('/', ' ')) or parsed_cid}"
             item_name = re.sub(r"_+", "_", item_name).strip("_")
             esc_chan_label = escape_oh_string(chan_label)
             channel_ref = f"mqtt:topic:{OH_BROKER_ID}:{thing_id}:{parsed_cid}"
+            meta_parts = [f'channel="{channel_ref}"']
+            if extra_meta:
+                meta_parts.append(extra_meta)
             lines.append(
-                f'{item_type} {item_name} "{esc_chan_label}" {icon} ({base_name}) {semantic_tags} {{ channel="{channel_ref}" }}'
+                f'{item_type} {item_name} "{esc_chan_label}" {icon} ({base_name}) {semantic_tags} {{ {", ".join(meta_parts)} }}'
             )
 
         lines.append("")
@@ -260,6 +286,7 @@ def write_thermostats_items():
     with open(tmp_file, "w", encoding="utf-8") as f:
         f.write("\n".join(lines).rstrip() + "\n")
     os.replace(tmp_file, target_file)
+
 
 def write_switches_items():
     """Generates switches.items for discovered power switch/plug devices."""
@@ -306,6 +333,7 @@ def write_switches_items():
         f.write("\n".join(lines).rstrip() + "\n")
     os.replace(tmp_file, target_file)
 
+
 def write_lights_items():
     """Generates /tmp/items/lights.items for discovered lamp/light devices."""
     os.makedirs(ITEMS_DIR, exist_ok=True)
@@ -345,6 +373,12 @@ def write_lights_items():
         lines.append(
             f'Group {base_name} "{label}" <lightbulb>{parent_clause} [Lightbulb]'
         )
+        lines.append(
+            f'Dimmer {base_name}_defaultBrightness "Default Brightness" <slider> ({base_name}) [Control]'
+        )
+        lines.append(
+            f'Dimmer {base_name}_nightBrightness "Night Time Brightness" <slider> ({base_name}) [Control]'
+        )
 
         for oh_type, parsed_cid, chan_label in parsed_channels:
             item_type, icon, semantic_tags = _light_channel_item_spec(oh_type, parsed_cid)
@@ -361,6 +395,7 @@ def write_lights_items():
     with open(tmp_file, "w", encoding="utf-8") as f:
         f.write("\n".join(lines).rstrip() + "\n")
     os.replace(tmp_file, target_file)
+
 
 def _sensor_channel_item_spec(oh_type, chan_id):
     cid = chan_id.lower()
@@ -388,6 +423,7 @@ def _sensor_channel_item_spec(oh_type, chan_id):
     if oh_type == "switch":
         return "Switch", "<switch>", "[Status]", ""
     return "String", "<text>", "[Control]", ""
+
 
 def write_sensors_items():
     """Generates sensors.items for discovered sensor/contact devices."""
@@ -467,6 +503,7 @@ def get_additional_info(node_id, *candidate_names):
         return additional_device_info[node_id]
     return {}
 
+
 def load_valid_locations(filepath=LOCATIONS_FILE):
     """Reads /etc/openhab/locations.items and returns a set of valid Group identifiers."""
     valid_locations = set()
@@ -489,6 +526,7 @@ def load_valid_locations(filepath=LOCATIONS_FILE):
 
     return valid_locations
 
+
 def validate_location(loc_value, valid_locations):
     """Returns cleaned location if valid, or None if bogus/missing (bailing out)."""
     if not isinstance(loc_value, str):
@@ -503,6 +541,7 @@ def validate_location(loc_value, valid_locations):
         print(f"Bogus location '{candidate}' not found in {LOCATIONS_FILE}; bailing out on location assignment.")
         return None
     return candidate
+
 
 def extract_location_from_description(desc_value):
     """Extracts a clean location string from a JSON object in Z2M's description field."""
@@ -522,6 +561,7 @@ def extract_location_from_description(desc_value):
 def escape_oh_string(val):
     return str(val).replace("\\", "\\\\").replace('"', '\\"')
 
+
 def on_connect(client, userdata, flags, reason_code, properties=None):
     print(f"Connected to MQTT broker (rc={reason_code})")
     client.subscribe("zigbee2mqtt/bridge/info")
@@ -529,9 +569,11 @@ def on_connect(client, userdata, flags, reason_code, properties=None):
     client.subscribe("zigbee2mqtt/bridge/devices")
     client.publish("zigbee2mqtt/bridge/request/devices", "")
 
+
 def clean_id(s):
     """Sanitizes strings to obey openHAB's restrictive naming conventions."""
     return re.sub(r'[^a-zA-Z0-9_]', '_', s).strip('_')
+
 
 def parse_jsonpath(value_template):
     """Translates Home Assistant Jinja templates to openHAB JSONPATH targets."""
@@ -541,6 +583,7 @@ def parse_jsonpath(value_template):
     if match:
         return f"JSONPATH:$.{match.group(1)}"
     return ""
+
 
 def resolve_device_location(node_id, *candidate_names, valid_locations=None):
     for name in candidate_names:
@@ -559,6 +602,7 @@ def resolve_device_location(node_id, *candidate_names, valid_locations=None):
             return validated
 
     return ""
+
 
 def write_openhab_config():
     """Generates the .things file atomically without touching any .items files."""
@@ -588,6 +632,7 @@ def write_openhab_config():
     write_thermostats_items()
     with open(CACHE_FILE, "w", encoding="utf-8") as f:
         json.dump(discovered_devices, f)
+
 
 def on_message(client, userdata, msg):
     if msg.topic == "zigbee2mqtt/bridge/info":
@@ -677,7 +722,7 @@ def on_message(client, userdata, msg):
 
     # Check the JSON payload model metadata to see if Zigbee2MQTT explicitly calls this a Group
     is_group = device_info.get("model") == "Group"
-    
+
     # Securely retrieve string values, defaulting safely if they are None or missing
     raw_name = payload.get("name")
     if raw_name is None:
@@ -687,14 +732,14 @@ def on_message(client, userdata, msg):
     thing_label = device_info.get("name") or raw_name or node_id
     if is_group and "group" not in str(thing_label).lower():
         thing_label = f"Group {thing_label}"
-    
+
     state_topic = payload.get("state_topic", "")
     command_topic = payload.get("command_topic", "")
-    
+
     # Defaults
     oh_type = "string"
     props = [f'stateTopic="{state_topic}"']
-    
+
     # Extract JSON extraction parameters
     json_transform = parse_jsonpath(payload.get("value_template"))
     if json_transform:
@@ -723,20 +768,26 @@ def on_message(client, userdata, msg):
             off_val = str(payload.get("payload_off", "false")).lower().replace('"', '\\"')
             props.append(f'on="{on_val}"')
             props.append(f'off="{off_val}"')
-        
+
     elif component == "sensor":
         # Identify measurements and numeric metrics vs raw textual streams
         if "unit_of_measurement" in payload or any(x in object_id.lower() for x in ["battery", "temp", "humidity", "volt", "power", "illuminance", "linkquality"]):
             oh_type = "number"
         else:
             oh_type = "string"
-            
+
     elif component in ["switch", "light", "fan", "siren"]:
         oh_type = "switch"
         if command_topic:
             props.append(f'commandTopic="{command_topic}"')
-        on_val = str(payload.get("payload_on", "ON")).replace('"', '\\"')
-        off_val = str(payload.get("payload_off", "OFF")).replace('"', '\\"')
+        raw_on = payload.get("payload_on")
+        raw_off = payload.get("payload_off")
+        if raw_on is None and "permit_join" in object_id.lower():
+            raw_on = "true"
+        if raw_off is None and "permit_join" in object_id.lower():
+            raw_off = "false"
+        on_val = str(raw_on if raw_on is not None else "ON").replace('"', '\\"')
+        off_val = str(raw_off if raw_off is not None else "OFF").replace('"', '\\"')
         props.append(f'on="{on_val}"')
         props.append(f'off="{off_val}"')
 
@@ -770,17 +821,16 @@ def on_message(client, userdata, msg):
                 ct_state = payload.get("color_temp_state_topic", state_topic)
                 ct_cmd = payload.get("color_temp_command_topic", f"{state_topic}/set")
                 ct_trans = parse_jsonpath(payload.get("color_temp_value_template")) or "JSONPATH:$.color_temp"
-                    
+
                 min_m = payload.get("min_mireds", 150)
                 max_m = payload.get("max_mireds", 500)
-                    
-                # FIXED: Added formatBeforePublish for outgoing color temperature
+
                 ct_props = [
-                    f'stateTopic="{ct_state}"', 
-                    f'commandTopic="{ct_cmd}"', 
-                    f'transformationPattern="{ct_trans}"', 
+                    f'stateTopic="{ct_state}"',
+                    f'commandTopic="{ct_cmd}"',
+                    f'transformationPattern="{ct_trans}"',
                     'formatBeforePublish="{\\"color_temp\\": %s}"',
-                    f'min="{min_m}"', 
+                    f'min="{min_m}"',
                     f'max="{max_m}"'
                 ]
                 ct_entry = f'        Type dimmer : {object_id}_color_temp "Color Temperature" [ {", ".join(ct_props)} ]'
@@ -791,9 +841,7 @@ def on_message(client, userdata, msg):
             if "color" in payload or any(mode in color_modes for mode in ["xy", "hs", "rgb"]):
                 c_state = payload.get("color_state_topic", state_topic)
                 c_cmd = payload.get("color_command_topic", f"{state_topic}/set")
-                  
-                # FIXED: Swapped 'color' channel type to 'string' to stop incoming state parsing crashes, 
-                # while ensuring openHAB safely packages outbound dashboard HSB commands for Tuya
+
                 c_props = [
                     f'stateTopic="{c_state}"',
                     f'commandTopic="{c_cmd}"',
@@ -840,8 +888,7 @@ def on_message(client, userdata, msg):
         # =====================================================================
         if "inching_control_set" in object_id:
             cmd_topic = f"{state_topic}/set"
-            
-            # Sub-Control: Inching State Trigger Toggle (ENABLE/DISABLE)
+
             discovered_devices[node_id]["channels"]["inching_control"] = (
                 f'        Type switch : inching_control "Inching Master Switch" [\n'
                 f'            stateTopic="{state_topic}", transformationPattern="JSONPATH:$.inching_control_set.inching_control",\n'
@@ -849,7 +896,6 @@ def on_message(client, userdata, msg):
                 f'            on="ENABLE", off="DISABLE"\n'
                 f'        ]'
             )
-            # Sub-Control: Inching Mode Direction (ON/OFF)
             discovered_devices[node_id]["channels"]["inching_mode"] = (
                 f'        Type switch : inching_mode "Inching Target Mode" [\n'
                 f'            stateTopic="{state_topic}", transformationPattern="JSONPATH:$.inching_control_set.inching_mode",\n'
@@ -857,7 +903,6 @@ def on_message(client, userdata, msg):
                 f'            on="ON", off="OFF"\n'
                 f'        ]'
             )
-            # Sub-Control: Inching Auto-off Duration Timer (Numeric Seconds)
             discovered_devices[node_id]["channels"]["inching_time"] = (
                 f'        Type number : inching_time "Inching Time Delay" [\n'
                 f'            stateTopic="{state_topic}", transformationPattern="JSONPATH:$.inching_control_set.inching_time",\n'
@@ -870,8 +915,7 @@ def on_message(client, userdata, msg):
         # =====================================================================
         elif "overload_protection" in object_id or "outlet_control_protect" in object_id:
             cmd_topic = f"{state_topic}/set"
-            
-            # Whitelist of fields actually supported by Sonoff hardware profiles
+
             supported_switches = ["enable_min_power", "enable_min_voltage", "enable_min_current"]
             supported_numbers = [
                 ("max_power", "W"), ("min_power", "W"),
@@ -879,9 +923,7 @@ def on_message(client, userdata, msg):
                 ("max_current", "A"), ("min_current", "A")
             ]
 
-            # 1. Generate Supported Switch Toggles
             for enable_name in supported_switches:
-                # Add a REGEX guard directly to the channel to cleanly ignore the key if missing
                 discovered_devices[node_id]["channels"][enable_name] = (
                     f'        Type switch : {enable_name} "Protect {enable_name.replace("enable_", "").replace("_", " ").title()} Enable" [\n'
                     f'            stateTopic="{state_topic}", transformationPattern="REGEX:(.*{enable_name}.*)∩JSONPATH:$.overload_protection.{enable_name}",\n'
@@ -890,7 +932,6 @@ def on_message(client, userdata, msg):
                     f'        ]'
                 )
 
-            # 2. Generate Supported Numeric Threshold Sliders
             for field_name, unit in supported_numbers:
                 discovered_devices[node_id]["channels"][field_name] = (
                     f'        Type number : {field_name} "Protect {field_name.replace("_", " ").title()} Threshold" [\n'
@@ -899,8 +940,7 @@ def on_message(client, userdata, msg):
                     f'            unit="{unit}"\n'
                     f'        ]'
                 )
-            
-            # 3. Master Protection Safety Switch
+
             discovered_devices[node_id]["channels"]["outlet_control_protect"] = (
                 f'        Type switch : outlet_control_protect "Master Protection Safety" [\n'
                 f'            stateTopic="{state_topic}", transformationPattern="JSONPATH:$.outlet_control_protect",\n'
@@ -908,6 +948,55 @@ def on_message(client, userdata, msg):
                 f'            on="true", off="false"\n'
                 f'        ]'
             )
+
+    elif component == "select":
+        raw_device_name = device_info.get("name") or payload.get("device_name") or node_id
+        base_set_topic = f"zigbee2mqtt/{raw_device_name}/set"
+        cmd_topic = command_topic or base_set_topic
+        oh_type = "string"
+
+        props = [f'stateTopic="{state_topic}"'] if state_topic else []
+        if json_transform:
+            props.append(f'transformationPattern="{json_transform}"')
+        props.append(f'commandTopic="{cmd_topic}"')
+
+        options = payload.get("options") or payload.get("modes")
+        if isinstance(options, list) and options:
+            opt_str = ",".join(f"{o}={str(o).replace('_', ' ').title()}" for o in options)
+            props.append(f'commandOptions="{opt_str}"')
+
+        cid_lower = object_id.lower()
+        json_key = re.sub(r"^(?:[a-z0-9]+_)?", "", cid_lower) if False else cid_lower
+        if "temperature_sensor" in cid_lower:
+            json_key = "temperature_sensor"
+        elif "temporary_mode" in cid_lower:
+            json_key = "temporary_mode"
+        elif "preset_mode" in cid_lower:
+            json_key = "preset_mode"
+        elif "system_mode" in cid_lower:
+            json_key = "system_mode"
+
+        props.append(f'formatBeforePublish="{{\\"{json_key}\\": \\"%s\\"}}"')
+
+        chan_label = str(raw_name).replace(str(thing_label), "").strip().title()
+        if not chan_label or chan_label.lower() == "null" or chan_label == object_id:
+            chan_label = object_id.replace("_", " ").title()
+
+        channel_entry = f'        Type string : {object_id} "{chan_label}" [ {", ".join(props)} ]'
+        if 'stateTopic=""' in channel_entry:
+            return
+
+        loc = resolve_device_location(node_id, raw_device_name, thing_label, device_info.get("name"))
+        if node_id not in discovered_devices:
+            discovered_devices[node_id] = {"label": raw_device_name, "location": loc, "channels": {}}
+        elif loc:
+            discovered_devices[node_id]["location"] = loc
+
+        discovered_devices[node_id]["channels"][object_id] = channel_entry
+        write_openhab_config()
+        print(f"Discovered and mapped select channel: {thing_label} -> {chan_label}")
+        return
+
     elif component == "climate":
         raw_device_name = device_info.get("name") or payload.get("device_name") or node_id
         base_set_topic = f"zigbee2mqtt/{raw_device_name}/set"
@@ -936,11 +1025,11 @@ def on_message(client, userdata, msg):
             f'commandTopic="{setpoint_topic}"',
             f'transformationPattern="{setpoint_trans}"',
             'formatBeforePublish="{\\"occupied_heating_setpoint\\": %s}"',
+            'unit="°C"',
             f'min="{min_temp}"',
             f'max="{max_temp}"'
         ]
         sp_entry = f'        Type number : {object_id}_occupied_heating_setpoint "Occupied Heating Setpoint" [ {", ".join(sp_props)} ]'
-        discovered_devices[node_id]["channels"][f"{object_id}_occupied_heating_setpoint"] = sp_entry
 
         loc = resolve_device_location(node_id, raw_device_name, device_info.get("name"))
         if node_id not in discovered_devices:
@@ -948,10 +1037,43 @@ def on_message(client, userdata, msg):
         elif loc:
             discovered_devices[node_id]["location"] = loc
 
+        discovered_devices[node_id]["channels"][f"{object_id}_occupied_heating_setpoint"] = sp_entry
+
+        # Enum/mode controls (e.g. temperature_sensor, temporary_mode, preset_mode, system_mode)
+        cid_lower = object_id.lower()
+        if any(k in cid_lower for k in ("temperature_sensor", "temporary_mode", "preset_mode", "system_mode")):
+            cmd_topic = command_topic or base_set_topic
+            oh_type = "string"
+            props = [f'stateTopic="{state_topic}"'] if state_topic else []
+            if json_transform:
+                props.append(f'transformationPattern="{json_transform}"')
+            props.append(f'commandTopic="{cmd_topic}"')
+
+            options = payload.get("options") or payload.get("modes") or payload.get("preset_modes")
+            if isinstance(options, list) and options:
+                opt_str = ",".join(f"{o}={str(o).replace('_', ' ').title()}" for o in options)
+                props.append(f'commandOptions="{opt_str}"')
+
+            if "temperature_sensor" in cid_lower:
+                props.append('formatBeforePublish="{\\"temperature_sensor\\": \\"%s\\"}"')
+                chan_label = "Temperature Sensor"
+            elif "temporary_mode" in cid_lower:
+                props.append('formatBeforePublish="{\\"temporary_mode\\": \\"%s\\"}"')
+                chan_label = "Temporary Mode"
+            elif "preset_mode" in cid_lower:
+                props.append('formatBeforePublish="{\\"preset_mode\\": \\"%s\\"}"')
+                chan_label = "Preset Mode"
+            else:
+                props.append('formatBeforePublish="{\\"system_mode\\": \\"%s\\"}"')
+                chan_label = "System Mode"
+
+            enum_entry = f'        Type string : {object_id} "{chan_label}" [ {", ".join(props)} ]'
+            if 'stateTopic=""' not in enum_entry:
+                discovered_devices[node_id]["channels"][object_id] = enum_entry
+
         write_openhab_config()
         return
 
-    # --- FIXED: Removed the redundant thing_label reset logic block that overrode group titles ---
     # Guard string cleaning transformations against NoneType exceptions
     chan_label = str(raw_name).replace(str(thing_label), "").strip().title()
     if not chan_label or chan_label.lower() == "null" or chan_label == object_id:
@@ -963,7 +1085,6 @@ def on_message(client, userdata, msg):
 
     channel_entry = f'        Type {oh_type} : {object_id} "{chan_label}" [ {", ".join(props)} ]'
 
-    # --- THE SINGLE BUGFIX GUARD ---
     # Ignore standalone fallback channel entries that lack a stateTopic (e.g. stateTopic="")
     if 'stateTopic=""' in channel_entry:
         return
@@ -988,8 +1109,9 @@ def on_message(client, userdata, msg):
     write_openhab_config()
     print(f"Discovered and mapped channel: {thing_label} -> {chan_label}")
 
+
 # Initialize and run MQTT listener using the updated Paho MQTT v2 Callback API
-additional_device_info = load_additional_device_info() # maps name/id -> dict of extra per-device metadata
+additional_device_info = load_additional_device_info()  # maps name/id -> dict of extra per-device metadata
 client = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2)
 client.on_connect = on_connect
 client.on_message = on_message
