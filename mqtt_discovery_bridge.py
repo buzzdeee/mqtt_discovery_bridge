@@ -35,6 +35,7 @@ ITEMS_DIR = "/etc/openhab/items"
 
 discovered_devices = defaultdict(lambda: {"name": "Unknown Device", "channels": {}})
 device_locations = {}  # maps friendly_name (and ieee_address) -> location string
+device_icons = {}  # maps friendly_name (and ieee_address) -> openHAB equipment group icon
 additional_device_info = {}  # maps name/id -> dict of extra per-device metadata
 
 # Load persistent cache if it exists on boot
@@ -44,6 +45,32 @@ if os.path.exists(CACHE_FILE):
             discovered_devices = json.load(f)
     except Exception:
         pass
+
+
+def normalize_oh_icon(icon_value):
+    """Normalizes 'heating', '<heating>', or 'f7:sparkles' into '<heating>' / '<f7:sparkles>'."""
+    if not isinstance(icon_value, str):
+        return ""
+    icon = icon_value.strip()
+    if not icon:
+        return ""
+    if icon.startswith("<") and icon.endswith(">"):
+        return icon
+    return f"<{icon}>"
+
+
+def resolve_device_icon(node_id, *candidate_names):
+    """Resolves an optional equipment group icon override from Z2M description or extra JSON."""
+    for name in candidate_names:
+        if name and name in device_icons and device_icons[name]:
+            return device_icons[name]
+    if node_id in device_icons and device_icons[node_id]:
+        return device_icons[node_id]
+
+    extra = get_additional_info(node_id, *candidate_names)
+    if "icon" in extra:
+        return normalize_oh_icon(extra.get("icon"))
+    return ""
 
 
 def write_brightness_scale(filepath=BRIGHTNESS_SCALE_FILE):
@@ -259,9 +286,14 @@ def write_thermostats_items():
         label = escape_oh_string(dev.get("label") or thing_id)
         location = dev.get("location", "").strip()
         parent_clause = f" ({escape_oh_string(location)})" if location else ""
+        group_icon = (
+            normalize_oh_icon(dev.get("icon"))
+            or resolve_device_icon(thing_id, dev.get("label", ""))
+            or "<heating>"
+        )
 
         lines.append(
-            f'Group {base_name} "{label}" <heating>{parent_clause} [HVAC]'
+            f'Group {base_name} "{label}" {group_icon}{parent_clause} [HVAC]'
         )
         lines.append(
             f'Number:Temperature {base_name}_Saved_Setpoint "Saved Heating Setpoint" <temperature> ({base_name}) [Setpoint, Temperature] {{ unit="°C", stateDescription="" [pattern="%.1f °C"] }}'
@@ -311,9 +343,14 @@ def write_switches_items():
         label = escape_oh_string(dev.get("label") or thing_id)
         location = dev.get("location", "").strip()
         parent_clause = f" ({escape_oh_string(location)})" if location else ""
+        group_icon = (
+            normalize_oh_icon(dev.get("icon"))
+            or resolve_device_icon(thing_id, dev.get("label", ""))
+            or "<poweroutlet>"
+        )
 
         lines.append(
-            f'Group {base_name} "{label}" <poweroutlet>{parent_clause} [PowerOutlet]'
+            f'Group {base_name} "{label}" {group_icon}{parent_clause} [PowerOutlet]'
         )
 
         for chan_id, chan_line in channels.items():
@@ -361,6 +398,11 @@ def write_lights_items():
         label = escape_oh_string(dev.get("label") or thing_id)
         location = dev.get("location", "").strip()
         parent_clause = f" ({escape_oh_string(location)})" if location else ""
+        group_icon = (
+            normalize_oh_icon(dev.get("icon"))
+            or resolve_device_icon(thing_id, dev.get("label", ""))
+            or "<lightbulb>"
+        )
 
         parsed_channels = []
         has_light_channel = False
@@ -371,7 +413,7 @@ def write_lights_items():
             parsed_channels.append((oh_type, parsed_cid, chan_label))
 
         lines.append(
-            f'Group {base_name} "{label}" <lightbulb>{parent_clause} [Lightbulb]'
+            f'Group {base_name} "{label}" {group_icon}{parent_clause} [Lightbulb]'
         )
         lines.append(
             f'Dimmer {base_name}_defaultBrightness "Default Brightness" <slider> ({base_name}) [Control]'
@@ -448,7 +490,11 @@ def write_sensors_items():
         label = escape_oh_string(dev.get("label") or thing_id)
         location = dev.get("location", "").strip()
         parent_clause = f" ({escape_oh_string(location)})" if location else ""
-        group_icon = _sensor_group_icon(thing_id, dev)
+        group_icon = (
+            normalize_oh_icon(dev.get("icon"))
+            or resolve_device_icon(thing_id, dev.get("label", ""))
+            or _sensor_group_icon(thing_id, dev)
+        )
 
         lines.append(
             f'Group {base_name} "{label}" {group_icon}{parent_clause} [Sensor]'
@@ -659,26 +705,39 @@ def on_message(client, userdata, msg):
 
             raw_desc = entry.get("description")
             validated_loc = None
+            parsed_icon = ""
             if raw_desc:
                 try:
                     parsed_desc = json.loads(raw_desc) if isinstance(raw_desc, str) else raw_desc
-                    if isinstance(parsed_desc, dict) and "location" in parsed_desc:
-                        validated_loc = validate_location(parsed_desc.get("location"), valid_locations)
+                    if isinstance(parsed_desc, dict):
+                        if "location" in parsed_desc:
+                            validated_loc = validate_location(parsed_desc.get("location"), valid_locations)
+                        if "icon" in parsed_desc:
+                            parsed_icon = normalize_oh_icon(parsed_desc.get("icon"))
                 except Exception:
-                    print(f"Invalid JSON in description for {entry.get('friendly_name')}; skipping location.", flush=True)
+                    print(f"Invalid JSON in description for {entry.get('friendly_name')}; skipping metadata.", flush=True)
 
             fname = entry.get("friendly_name")
             for key in (fname, ieee):
-                if key:
-                    if validated_loc:
-                        device_locations[key] = validated_loc
-                    else:
-                        device_locations.pop(key, None)
+                if not key:
+                    continue
+                if validated_loc:
+                    device_locations[key] = validated_loc
+                else:
+                    device_locations.pop(key, None)
+
+                if parsed_icon:
+                    device_icons[key] = parsed_icon
+                else:
+                    device_icons.pop(key, None)
 
             for candidate_id in (clean_id(fname or ""), clean_id(ieee or "")):
-                if candidate_id and candidate_id in discovered_devices and validated_loc:
-                    if discovered_devices[candidate_id].get("location", "") != validated_loc:
+                if candidate_id and candidate_id in discovered_devices:
+                    if validated_loc and discovered_devices[candidate_id].get("location", "") != validated_loc:
                         discovered_devices[candidate_id]["location"] = validated_loc
+                        updated = True
+                    if discovered_devices[candidate_id].get("icon", "") != parsed_icon:
+                        discovered_devices[candidate_id]["icon"] = parsed_icon
                         updated = True
 
         print(f"Loaded {len(device_locations)} location mappings from bridge/info", flush=True)
@@ -690,6 +749,11 @@ def on_message(client, userdata, msg):
             )
             if dev.get("location", "") != resolved_loc:
                 dev["location"] = resolved_loc
+                updated = True
+
+            resolved_icon = resolve_device_icon(thing_id, dev.get("label", ""))
+            if dev.get("icon", "") != resolved_icon:
+                dev["icon"] = resolved_icon
                 updated = True
         if updated:
             write_openhab_config()
@@ -987,10 +1051,14 @@ def on_message(client, userdata, msg):
             return
 
         loc = resolve_device_location(node_id, raw_device_name, thing_label, device_info.get("name"))
+        icon = resolve_device_icon(node_id, raw_device_name, thing_label, device_info.get("name"))
         if node_id not in discovered_devices:
-            discovered_devices[node_id] = {"label": raw_device_name, "location": loc, "channels": {}}
-        elif loc:
-            discovered_devices[node_id]["location"] = loc
+            discovered_devices[node_id] = {"label": raw_device_name, "location": loc, "icon": icon, "channels": {}}
+        else:
+            if loc:
+                discovered_devices[node_id]["location"] = loc
+            if icon:
+                discovered_devices[node_id]["icon"] = icon
 
         discovered_devices[node_id]["channels"][object_id] = channel_entry
         write_openhab_config()
@@ -1032,10 +1100,14 @@ def on_message(client, userdata, msg):
         sp_entry = f'        Type number : {object_id}_occupied_heating_setpoint "Occupied Heating Setpoint" [ {", ".join(sp_props)} ]'
 
         loc = resolve_device_location(node_id, raw_device_name, device_info.get("name"))
+        icon = resolve_device_icon(node_id, raw_device_name, device_info.get("name"))
         if node_id not in discovered_devices:
-            discovered_devices[node_id] = {"label": raw_device_name, "location": loc, "channels": {}}
-        elif loc:
-            discovered_devices[node_id]["location"] = loc
+            discovered_devices[node_id] = {"label": raw_device_name, "location": loc, "icon": icon, "channels": {}}
+        else:
+            if loc:
+                discovered_devices[node_id]["location"] = loc
+            if icon:
+                discovered_devices[node_id]["icon"] = icon
 
         discovered_devices[node_id]["channels"][f"{object_id}_occupied_heating_setpoint"] = sp_entry
 
@@ -1091,16 +1163,20 @@ def on_message(client, userdata, msg):
 
     # Commit layout to runtime dictionary
     loc = resolve_device_location(node_id, thing_label, device_info.get("name"), raw_name)
+    icon = resolve_device_icon(node_id, thing_label, device_info.get("name"), raw_name)
     if node_id not in discovered_devices:
         discovered_devices[node_id] = {
             "label": thing_label,
             "location": loc,
+            "icon": icon,
             "channels": {},
         }
     else:
         discovered_devices[node_id]["label"] = thing_label
         if loc:
             discovered_devices[node_id]["location"] = loc
+        if icon:
+            discovered_devices[node_id]["icon"] = icon
 
     discovered_devices[node_id]["channels"][object_id] = channel_entry
     if not discovered_devices[node_id].get("location"):

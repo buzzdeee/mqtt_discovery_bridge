@@ -34,10 +34,10 @@ Configuration and transformation files are written to temporary `.tmp` files and
 
 Automatically generates `.items` files with semantic tags, icons, group hierarchies, and MQTT channel links:
 
-- **Lights (`lights.items`)**: Maps switches, dimmers, color temperature, color controls, dynamic effect lists, and related metrics under a `<lightbulb>` (`[Lightbulb]`) group.
-- **Sensors (`sensors.items`)**: Maps contact/opening sensors, presence/occupancy/motion sensors (with `OPEN=Occupied,CLOSED=Empty` state options), temperature, humidity, battery, voltage, tamper, and link quality under a `[Sensor]` group with dynamic group icons.
-- **Switches & Smart Plugs (`switches.items`)**: Maps relays, protection switches, power/energy/voltage/current thresholds and measurements, inching timers, and link quality under a `<poweroutlet>` (`[PowerOutlet]`) group.
-- **Thermostats (`thermostats.items`)**: Maps heating setpoints, temperatures, humidity, battery, link quality, and controls under a `<heating>` (`[HVAC]`) group, and includes a `<DeviceName>_Saved_Setpoint` (`Number:Temperature` with `unit="°C"` and `[Setpoint, Temperature]`) item per thermostat.
+- **Lights (`lights.items`)**: Maps switches, dimmers, color temperature, color controls, dynamic effect lists, and related metrics under a `<lightbulb>` (`[Lightbulb]`) group by default (or a custom equipment group icon override).
+- **Sensors (`sensors.items`)**: Maps contact/opening sensors, presence/occupancy/motion sensors (with `OPEN=Occupied,CLOSED=Empty` state options), temperature, humidity, battery, voltage, tamper, and link quality under a `[Sensor]` group with dynamic default group icons (or a custom equipment group icon override).
+- **Switches & Smart Plugs (`switches.items`)**: Maps relays, protection switches, power/energy/voltage/current thresholds and measurements, inching timers, and link quality under a `<poweroutlet>` (`[PowerOutlet]`) group by default (or a custom equipment group icon override).
+- **Thermostats (`thermostats.items`)**: Maps heating setpoints, temperatures, humidity, battery, link quality, and controls under a `<heating>` (`[HVAC]`) group by default (or a custom equipment group icon override), and includes a `<DeviceName>_Saved_Setpoint` (`Number:Temperature` with `unit="°C"` and `[Setpoint, Temperature]`) item per thermostat.
 
 ### Brightness Scale Transformation
 
@@ -47,25 +47,28 @@ Automatically generates `brightness.scale` (defaulting to `/etc/openhab/transfor
 
 Automatically builds JSONPath transformations (`JSONPATH:$.field`) and chains RegEx guards with JSONPath (`REGEX(...)∩JSONPATH(...)`) for composite device attributes such as overload protection thresholds and toggles.
 
-### Location Resolution & Additional Device Metadata
+### Location, Equipment Icon Override & Additional Device Metadata
 
-Zigbee2MQTT does not have a dedicated per-device parameter field for openHAB metadata, so each device's **description** field in Zigbee2MQTT is (mis-)used to store parameters as a JSON string. For the time being, the only supported parameter is `location`:
+Zigbee2MQTT does not have a dedicated per-device parameter field for openHAB metadata, so each device's **description** field in Zigbee2MQTT is (mis-)used to store parameters as a JSON string. Supported parameters include `location` and `icon`:
 
 ```json
-{"location": "<RoomName>"}
+{"location": "<RoomName>", "icon": "<iconname>"}
 ```
 
-`<RoomName>` must match a valid **Semantic Location Name** (a `Group` identifier defined in `LOCATIONS_FILE`, such as `/etc/openhab/items/locations.items`). If a location does not match an existing group in `LOCATIONS_FILE`, the bridge logs a warning and bails out on assigning that location.
+- **`location`**: `<RoomName>` must match a valid **Semantic Location Name** (a `Group` identifier defined in `LOCATIONS_FILE`, such as `/etc/openhab/items/locations.items`). If a location does not match an existing group in `LOCATIONS_FILE`, the bridge logs a warning and bails out on assigning that location.
+- **`icon`**: Overrides **only** the equipment `Group` icon for that device (for example `"heating"`, `"<heating>"`, or `"f7:lamp_ceiling"`). Individual member channel items keep their default type-based icons.
 
-In addition to Zigbee2MQTT `bridge/info` device descriptions, the bridge supports `/etc/openhab/additional_mqtt_device.info.json` (`ADDITIONAL_INFO_FILE`) to supply extra per-device metadata keyed by device friendly name, identifier, or `node_id`:
+In addition to Zigbee2MQTT `bridge/info` device descriptions, the bridge supports `/etc/openhab/additional_mqtt_device.info.json` (`ADDITIONAL_INFO_FILE`) to supply extra per-device metadata (including `location` and `icon`) keyed by device friendly name, identifier, or `node_id`:
 
 ```json
 {
   "Office Thermostat": {
-    "location": "DadsOffice"
+    "location": "DadsOffice",
+    "icon": "heating"
   },
   "0xa4c13833aa2affff": {
-    "location": "Kitchen"
+    "location": "Kitchen",
+    "icon": "poweroutlet"
   }
 }
 ```
@@ -73,7 +76,7 @@ In addition to Zigbee2MQTT `bridge/info` device descriptions, the bridge support
 ### Robust String Sanitization & State Caching
 
 - Sanitizes device, channel, and item identifiers into valid openHAB names (`[a-zA-Z0-9_]`) and safely escapes strings.
-- Persists discovered device definitions to `CACHE_FILE` (`/var/db/mqtt_discovery_cache.json`) across restarts and handles empty discovery payloads as deletions.
+- Persists discovered device definitions to `CACHE_FILE` (`/var/db/mqtt_discovery_cache.json`) across restarts (including resolved equipment group `icon` overrides) and handles empty discovery payloads as deletions.
 
 ---
 
